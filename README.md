@@ -1,110 +1,230 @@
-# FHEVM Hardhat Template
+# StealthWave
 
-A Hardhat-based template for developing Fully Homomorphic Encryption (FHE) enabled Solidity smart contracts using the
-FHEVM protocol by Zama.
+StealthWave is a privacy-first group messaging dapp built on Zama FHEVM. Each group (a "Wave") generates a shared 8-digit secret on-chain, grants decryption rights to approved members, and uses that secret to lock and unlock message payloads without exposing plaintext on-chain. The result is a simple group chat flow with encrypted data and on-chain access control.
 
-## Quick Start
+## Executive overview
 
-For detailed instructions see:
-[FHEVM Hardhat Quick Start Tutorial](https://docs.zama.ai/protocol/solidity-guides/getting-started/quick-start-tutorial)
+- Purpose: private group messaging with an encrypted, on-chain shared secret.
+- Core flow: create wave -> join wave -> encrypt message -> decrypt message.
+- Trust model: users hold their own keys; the relayer re-encrypts for user keypairs; the contract enforces access rights.
+- Design emphasis: minimal off-chain coordination, strict access control, and a frontend that never persists secrets.
 
-### Prerequisites
+## Problem this project solves
 
-- **Node.js**: Version 20 or higher
-- **npm or yarn/pnpm**: Package manager
+Typical on-chain chats either:
+- leak sensitive content by storing plaintext,
+- or depend on off-chain key exchange and key management.
 
-### Installation
+StealthWave removes the off-chain secret distribution step. The shared secret is created and stored encrypted on-chain, and members explicitly request decryption rights for that secret and for message payloads. This enables secure group messaging with clear, auditable access control and without exposing plaintext to the chain.
 
-1. **Install dependencies**
+## Key advantages
 
-   ```bash
-   npm install
-   ```
+- On-chain secret generation: no separate key exchange or coordinator required.
+- Enforced access control: only wave members receive decryption rights.
+- Encrypted storage: messages and the shared secret remain encrypted on-chain.
+- Simple membership model: join once and gain access to existing and future messages.
+- Clear separation of concerns: contract enforces access rights; relayer re-encrypts; frontend handles UI and local decryption.
+- Minimal persistence: decrypted values exist only in memory on the client.
 
-2. **Set up environment variables**
+## How it works (end-to-end)
 
-   ```bash
-   npx hardhat vars set MNEMONIC
+### 1) Create a wave
+- A user calls `createWave(name)` on the contract.
+- The contract generates a random 8-digit secret with FHE (`euint32`).
+- The secret is stored encrypted and access is granted to the creator.
 
-   # Set your Infura API key for network access
-   npx hardhat vars set INFURA_API_KEY
+### 2) Join a wave
+- A user calls `joinWave(waveId)`.
+- The contract grants access to the encrypted secret and all encrypted messages for that wave.
 
-   # Optional: Set Etherscan API key for contract verification
-   npx hardhat vars set ETHERSCAN_API_KEY
-   ```
+### 3) Encrypt and send a message
+- The frontend converts plaintext into a 128-bit integer (up to 15 bytes).
+- The Zama relayer SDK encrypts the integer into an `euint128` input.
+- The contract locks the message by adding the shared secret to the encrypted payload and stores it.
+- Access to the encrypted payload is granted to each member.
 
-3. **Compile and test**
+### 4) Decrypt a message
+- A member requests re-encryption through the relayer using an ephemeral keypair and EIP-712 signature.
+- The relayer returns a decrypted payload for that keypair.
+- The frontend subtracts the shared secret and converts the result back into plaintext.
 
-   ```bash
-   npm run compile
-   npm run test
-   ```
+## Architecture and components
 
-4. **Deploy to local network**
+### Smart contracts
+- Solidity contract uses `@fhevm/solidity` to generate and store encrypted secrets and payloads.
+- Access rights are granted per user and enforced at the contract level.
+- View calls that return encrypted values require an explicit requester address.
 
-   ```bash
-   # Start a local FHEVM-ready node
-   npx hardhat node
-   # Deploy to local network
-   npx hardhat deploy --network localhost
-   ```
+### Relayer integration
+- The relayer re-encrypts encrypted values for a user-specific ephemeral keypair.
+- The frontend signs the EIP-712 request to prove ownership of the user account.
+- No plaintext is written on-chain; the relayer only re-encrypts ciphertexts.
 
-5. **Deploy to Sepolia Testnet**
+### Frontend
+- React + Vite UI with a pure client-side encryption/decryption flow.
+- Reads use viem; writes use ethers.
+- The ABI and contract address are embedded in the frontend and updated after deployment.
+- No local storage is used; decrypted values are held in memory only.
 
-   ```bash
-   # Deploy to Sepolia
-   npx hardhat deploy --network sepolia
-   # Verify contract on Etherscan
-   npx hardhat verify --network sepolia <CONTRACT_ADDRESS>
-   ```
+## Data model
 
-6. **Test on Sepolia Testnet**
+### Wave
+- `name`: string
+- `creator`: address
+- `secretKey`: encrypted 8-digit value (`euint32`)
+- `createdAt`: timestamp
+- `messageCount`: counter
 
-   ```bash
-   # Once deployed, you can run a simple test on Sepolia.
-   npx hardhat test --network sepolia
-   ```
+### EncryptedMessage
+- `sender`: address
+- `lockedPayload`: encrypted message payload (`euint128`)
+- `timestamp`: timestamp
 
-## 📁 Project Structure
+## Access control and permissions
+
+- Membership is tracked on-chain and stored in `_members` and `_memberList`.
+- Joining a wave grants access to both the encrypted secret and the full message history.
+- `getWaveSecret`, `getMessage`, and history reads require a requester address passed into the view.
+- View calls do not rely on `msg.sender` for the requester address.
+
+## Encryption details
+
+- The secret is generated by `FHE.randEuint32` and reduced to 8 digits.
+- Messages are encrypted off-chain as `euint128` with the relayer SDK.
+- The contract stores `lockedPayload = encryptedMessage + secretKey`.
+- Decryption reverts the process: `plaintext = decryptedPayload - secretKey`.
+
+## Frontend behavior and constraints
+
+- ABI must be copied from `deployments/sepolia/StealthWave.json` into `home/src/config/contracts.ts`.
+- Contract address is a frontend constant; no environment variables are used in the frontend.
+- Reads use viem; writes use ethers.
+- No local storage is used; decrypted secrets live in memory only.
+- Plaintext is limited to 15 bytes due to the current 128-bit packing.
+
+## Technical stack
+
+- Smart contracts: Solidity + Zama FHEVM (`@fhevm/solidity`)
+- Frameworks: Hardhat, hardhat-deploy
+- Frontend: React + Vite + TypeScript
+- Wallet UX: RainbowKit + wagmi
+- Chain I/O: viem (read), ethers (write)
+- Relayer: `@zama-fhe/relayer-sdk`
+
+## Repository structure
 
 ```
-fhevm-hardhat-template/
-├── contracts/           # Smart contract source files
-│   └── FHECounter.sol   # Example FHE counter contract
-├── deploy/              # Deployment scripts
-├── tasks/               # Hardhat custom tasks
-├── test/                # Test files
-├── hardhat.config.ts    # Hardhat configuration
-└── package.json         # Dependencies and scripts
+contracts/     Solidity contracts
+deploy/        Deployment scripts for hardhat-deploy
+deployments/   Deployment artifacts (ABI, address) by network
+docs/          Zama and project documentation
+home/          Frontend dapp (React + Vite)
+tasks/         Hardhat custom tasks
+test/          Contract tests
 ```
 
-## 📜 Available Scripts
+## Usage
 
-| Script             | Description              |
-| ------------------ | ------------------------ |
-| `npm run compile`  | Compile all contracts    |
-| `npm run test`     | Run all tests            |
-| `npm run coverage` | Generate coverage report |
-| `npm run lint`     | Run linting checks       |
-| `npm run clean`    | Clean build artifacts    |
+### Requirements
 
-## 📚 Documentation
+- Node.js 20+
+- npm
+- A funded Sepolia account for deployment
+- RPC provider key for Sepolia
 
-- [FHEVM Documentation](https://docs.zama.ai/fhevm)
-- [FHEVM Hardhat Setup Guide](https://docs.zama.ai/protocol/solidity-guides/getting-started/setup)
-- [FHEVM Testing Guide](https://docs.zama.ai/protocol/solidity-guides/development-guide/hardhat/write_test)
-- [FHEVM Hardhat Plugin](https://docs.zama.ai/protocol/solidity-guides/development-guide/hardhat)
+### Install dependencies
 
-## 📄 License
+```bash
+npm install
+```
 
-This project is licensed under the BSD-3-Clause-Clear License. See the [LICENSE](LICENSE) file for details.
+### Configure deployment secrets
 
-## 🆘 Support
+Create a `.env` file with the following values:
 
-- **GitHub Issues**: [Report bugs or request features](https://github.com/zama-ai/fhevm/issues)
-- **Documentation**: [FHEVM Docs](https://docs.zama.ai)
-- **Community**: [Zama Discord](https://discord.gg/zama)
+```
+PRIVATE_KEY=<hex private key without 0x>
+INFURA_API_KEY=<infura project id>
+ETHERSCAN_API_KEY=<etherscan api key>
+```
 
----
+Notes:
+- Deployment uses `PRIVATE_KEY` only (no mnemonic support).
+- `INFURA_API_KEY` is required for Sepolia RPC access.
 
-**Built with ❤️ by the Zama team**
+### Compile and test
+
+```bash
+npm run compile
+npm run test
+```
+
+### Deploy locally
+
+```bash
+npm run deploy:localhost
+```
+
+### Deploy to Sepolia
+
+```bash
+npm run deploy:sepolia
+npm run verify:sepolia <CONTRACT_ADDRESS>
+```
+
+### Run the frontend
+
+```bash
+cd home
+npm install
+npm run dev
+```
+
+After deployment:
+- Copy the ABI from `deployments/sepolia/StealthWave.json` into `home/src/config/contracts.ts`.
+- Update the contract address in `home/src/config/contracts.ts`.
+
+## Scripts
+
+- `npm run compile` - compile contracts and generate typechain types
+- `npm run test` - run unit tests
+- `npm run lint` - run linting checks
+- `npm run clean` - clean build artifacts
+- `npm run deploy:localhost` - deploy to local hardhat network
+- `npm run deploy:sepolia` - deploy to Sepolia
+- `npm run verify:sepolia` - verify contract on Sepolia
+
+## Security and privacy model
+
+- Secrets and messages remain encrypted on-chain at all times.
+- Access rights are granted explicitly per member by the contract.
+- The relayer only re-encrypts ciphertext for user keypairs; it does not reveal plaintext on-chain.
+- The frontend keeps decrypted values in memory only, preventing persistence across sessions.
+
+## Operational considerations
+
+- Latency is higher than plaintext chat due to FHE and relayer operations.
+- Gas costs can be higher for FHE operations and access control updates.
+- Relayer availability impacts decryption UX.
+- This project is a prototype and is not audited.
+
+## Limitations
+
+- Message size is limited to 15 bytes with the current 128-bit packing.
+- No attachments, reactions, or edits in the current version.
+- No secret rotation or member revocation in the current version.
+- No automatic offline sync of decrypted history due to in-memory-only policy.
+
+## Future roadmap
+
+- Message chunking for longer texts and multi-part payloads.
+- Attachments and richer metadata (timestamps, reactions, edits, threading).
+- Secret rotation and membership revocation flows.
+- Improved UX around join approvals and re-encryption status.
+- Gas and relayer cost optimizations.
+- Multi-network deployments and automated deployment pipelines.
+- Stronger validation tooling for message packing and decryption errors.
+
+## License
+
+BSD-3-Clause-Clear. See `LICENSE` for details.
