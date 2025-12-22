@@ -1,0 +1,11 @@
+.app-shell {
+  min-height: 100vh;
+  background: linear-gradient(180deg, #0b1021 0%, #0e1a30 45%, #0f172a 100%);
+  color: #0f172a;
+}
+
+.content {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 3rem;
+}
